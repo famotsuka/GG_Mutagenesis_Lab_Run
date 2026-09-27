@@ -1,0 +1,49 @@
+Name,Source Plate,Source Well,Destination Plate,Destination Well,Volume
+"WT_Full-length_WT, full-length single PCR",Plate1,H12,PCR_frag_reaction,A01,3.5
+"WT_Full-length_WT, full-length single PCR",Plate2,H12,PCR_frag_reaction,A01,3.5
+260:261_Frag1_260Y(TAT),Plate1,H12,PCR_frag_reaction,B01,3.5
+260:261_Frag1_260Y(TAT),Plate3,A01,PCR_frag_reaction,B01,3.5
+260:261_Frag1_261I(ATC),Plate1,H12,PCR_frag_reaction,C01,3.5
+260:261_Frag1_261I(ATC),Plate3,B01,PCR_frag_reaction,C01,3.5
+260:261_Frag1_261I(ATA),Plate1,H12,PCR_frag_reaction,D01,3.5
+260:261_Frag1_261I(ATA),Plate3,C01,PCR_frag_reaction,D01,3.5
+260:261_Frag1_260Y(TAT); 261I(ATC),Plate1,H12,PCR_frag_reaction,E01,3.5
+260:261_Frag1_260Y(TAT); 261I(ATC),Plate3,D01,PCR_frag_reaction,E01,3.5
+260:261_Frag1_260Y(TAT); 261I(ATA),Plate1,H12,PCR_frag_reaction,F01,3.5
+260:261_Frag1_260Y(TAT); 261I(ATA),Plate3,E01,PCR_frag_reaction,F01,3.5
+"260:261_Frag2_invariant, rep 1/2",Plate3,H11,PCR_frag_reaction,G01,3.5
+"260:261_Frag2_invariant, rep 1/2",Plate2,H12,PCR_frag_reaction,G01,3.5
+"260:261_Frag2_invariant, rep 2/2",Plate3,H11,PCR_frag_reaction,H01,3.5
+"260:261_Frag2_invariant, rep 2/2",Plate2,H12,PCR_frag_reaction,H01,3.5
+323:324_Frag1_323T(ACC),Plate1,H12,PCR_frag_reaction,A02,3.5
+323:324_Frag1_323T(ACC),Plate3,C07,PCR_frag_reaction,A02,3.5
+323:324_Frag1_323T(ACA),Plate1,H12,PCR_frag_reaction,B02,3.5
+323:324_Frag1_323T(ACA),Plate3,D07,PCR_frag_reaction,B02,3.5
+323:324_Frag1_323T(ACG),Plate1,H12,PCR_frag_reaction,C02,3.5
+323:324_Frag1_323T(ACG),Plate3,E07,PCR_frag_reaction,C02,3.5
+323:324_Frag1_324N(AAC),Plate1,H12,PCR_frag_reaction,D02,3.5
+323:324_Frag1_324N(AAC),Plate3,F07,PCR_frag_reaction,D02,3.5
+323:324_Frag1_323T(ACC); 324N(AAC),Plate1,H12,PCR_frag_reaction,E02,3.5
+323:324_Frag1_323T(ACC); 324N(AAC),Plate3,G07,PCR_frag_reaction,E02,3.5
+323:324_Frag1_323T(ACA); 324N(AAC),Plate1,H12,PCR_frag_reaction,F02,3.5
+323:324_Frag1_323T(ACA); 324N(AAC),Plate3,H07,PCR_frag_reaction,F02,3.5
+323:324_Frag1_323T(ACG); 324N(AAC),Plate1,H12,PCR_frag_reaction,G02,3.5
+323:324_Frag1_323T(ACG); 324N(AAC),Plate3,A08,PCR_frag_reaction,G02,3.5
+"323:324_Frag2_invariant, rep 1/3",Plate3,C12,PCR_frag_reaction,H02,3.5
+"323:324_Frag2_invariant, rep 1/3",Plate2,H12,PCR_frag_reaction,H02,3.5
+"323:324_Frag2_invariant, rep 2/3",Plate3,C12,PCR_frag_reaction,A03,3.5
+"323:324_Frag2_invariant, rep 2/3",Plate2,H12,PCR_frag_reaction,A03,3.5
+"323:324_Frag2_invariant, rep 3/3",Plate3,C12,PCR_frag_reaction,B03,3.5
+"323:324_Frag2_invariant, rep 3/3",Plate2,H12,PCR_frag_reaction,B03,3.5
+175:228_Frag1_175E(GAG),Plate1,H12,PCR_frag_reaction,C03,3.5
+175:228_Frag1_175E(GAG),Plate3,B10,PCR_frag_reaction,C03,3.5
+175:228_Frag1_175E(GAA),Plate1,H12,PCR_frag_reaction,D03,3.5
+175:228_Frag1_175E(GAA),Plate3,C10,PCR_frag_reaction,D03,3.5
+175:228_Frag2_228E(GAG),Plate3,G12,PCR_frag_reaction,E03,3.5
+175:228_Frag2_228E(GAG),Plate3,D10,PCR_frag_reaction,E03,3.5
+175:228_Frag2_228E(GAA),Plate3,G12,PCR_frag_reaction,F03,3.5
+175:228_Frag2_228E(GAA),Plate3,E10,PCR_frag_reaction,F03,3.5
+"175:228_Frag3_invariant, rep 1/2",Plate3,H12,PCR_frag_reaction,G03,3.5
+"175:228_Frag3_invariant, rep 1/2",Plate2,H12,PCR_frag_reaction,G03,3.5
+"175:228_Frag3_invariant, rep 2/2",Plate3,H12,PCR_frag_reaction,H03,3.5
+"175:228_Frag3_invariant, rep 2/2",Plate2,H12,PCR_frag_reaction,H03,3.5

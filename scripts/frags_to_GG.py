@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""
+ddlA codon-covariation PCR assembly pipeline — Stage 3
+=======================================================
+
+Takes Stage 1's `PCR_frag_amplification.csv` (one row per amplified
+fragment, already sitting in its own well on the "PCR_frag_reaction"
+plate after Stage 2's Biomek transfer) and works out how those fragment
+wells combine into Golden Gate assembly reactions — i.e. which wells to
+pipette together to reconstitute each full-length construct.
+
+Writes two files:
+  - GG_plate.csv     human-readable: one row per GG assembly, showing
+                     which source well(s) feed it and the mutation at
+                     each fragment, for eyeballing before you commit.
+  - frags_to_GG.csv  the Biomek transfer list (one row per fragment-well
+                     -> GG-well pipetting action), volume 3.5 uL.
+
+Combining rules per locus type:
+  - WT / gene-edge single fragment: 1 source well -> 1 GG well directly
+    (nothing to combine, still tracked/transferred for consistency).
+  - Adjacent-pair loci (2 fragments): every Frag1 variant is a distinct
+    final mutant. It's combined with an invariant Frag2 rep, grouped in
+    batches of 3 variants per rep (matching how many reps Stage 1 made).
+  - Independent double-locus loci (3 fragments, e.g. 11:79, 23:105,
+    175:228): FULL FACTORIAL across Frag1 x Frag2 — every Frag1 option
+    combined with every Frag2 option — EXCEPT the WT+WT combination,
+    which is deliberately excluded (it's identical to the standalone WT
+    construct already made). This naturally yields both single-mutant
+    scans and every double mutant in one rule. Frag3 (fully invariant
+    closer) is distributed round-robin, one rep per up to 3 assemblies,
+    same as the adjacent-pair rule.
+
+    PCR_frag_amplification.csv has no way to tell, on its own, which
+    Frag1/Frag2 well is the WT choice at that site (the WT/MUT tag isn't
+    carried into its `note` column) — so for every 3-fragment locus this
+    script INTERACTIVELY ASKS which well is WT, once for Frag1 and once
+    for Frag2, and will not proceed on that locus until you confirm.
+
+WT interleaving: rather than appearing once at the start, the WT
+construct is re-inserted as a repeated control (same source well every
+time) in fixed blocks of non-WT assemblies (default: 2 mutants, WT, 2 more
+mutants, repeating), landing
+at regular, predictable positions on the plate.
+
+Usage:
+    python frags_to_GG.py
+    python frags_to_GG.py --plan outputs/PCR_frag_amplification.csv --outdir outputs
+"""
+
+import argparse
+import csv
+import sys
+from pathlib import Path
+from collections import defaultdict
+
+GG_VOLUME = 3.5  # uL, flat volume for every fragment transfer into a GG well
+SOURCE_PLATE_NAME = "PCR_frag_reaction"   # must match Stage 2's destination plate name
+DEST_PLATE_NAME = "GG_reaction"
+REPS_GROUP_SIZE = 3  # how many downstream assemblies one invariant rep well supports
+
+DEFAULT_PLAN_PATH = Path.cwd() / "outputs" / "PCR_frag_amplification.csv"
+DEFAULT_OUTDIR = Path.cwd() / "outputs"
+DEFAULT_BIOMEK_OUTDIR = Path.cwd() / "outputs" / "Biomek"
+
+WELL_ROWS = "ABCDEFGH"
+
+
+def well_generator():
+    col = 1
+    while True:
+        for row in WELL_ROWS:
+            yield f"{row}{col:02d}"
+        col += 1
+
+
+def load_plan(plan_path):
+    print(f"[1/5] Reading PCR reaction plan from: {plan_path}")
+    if not plan_path.is_file():
+        raise FileNotFoundError(
+            f"Plan file not found: {plan_path}. Run primer_pipeline.py "
+            f"first, or pass --plan explicitly."
+        )
+    with open(plan_path, newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    print(f"      Loaded {len(rows)} fragment reaction(s).")
+    return rows
+
+
+def group_by_locus(rows):
+    by_locus = defaultdict(list)
+    for r in rows:
+        by_locus[r["locus"]].append(r)
+    return by_locus
+
+
+def prompt_choice(prompt_text, options):
+    """options: list of row dicts. Ask the user to pick one by index,
+    re-prompting on invalid input. Returns the chosen row dict."""
+    print(prompt_text)
+    for i, r in enumerate(options, start=1):
+        print(f"      [{i}] well={r['output_well']}  note={r['note']}")
+    while True:
+        raw = input(f"      Enter 1-{len(options)}: ").strip()
+        if raw.isdigit() and 1 <= int(raw) <= len(options):
+            return options[int(raw) - 1]
+        print(f"      Not a valid choice, try again.")
+
+
+def plan_locus(locus, rows):
+    """Returns a list of assembly dicts:
+       {"locus", "fragments": [(fragment_role, well, note), ...]}
+    """
+    roles_present = set(r["fragment_role"] for r in rows)
+
+    # --- WT / single-fragment (no combination needed) ---
+    if roles_present == {"Full-length"}:
+        r = rows[0]
+        return [{"locus": locus, "fragments": [("Full-length", r["output_well"], r["note"])]}]
+
+    # --- Adjacent-pair locus: 2 fragments ---
+    if roles_present == {"Frag1", "Frag2"}:
+        frag1_variants = [r for r in rows if r["fragment_role"] == "Frag1"
+                           and r["reaction_type"] == "variant"]
+        frag2_reps = [r for r in rows if r["fragment_role"] == "Frag2"
+                      and r["reaction_type"] == "invariant_replicate"]
+        if not frag2_reps:
+            raise ValueError(f"Locus {locus}: no invariant Frag2 rep found — can't assemble.")
+
+        assemblies = []
+        for i, v in enumerate(frag1_variants):
+            rep = frag2_reps[i // REPS_GROUP_SIZE]
+            assemblies.append({
+                "locus": locus,
+                "fragments": [
+                    ("Frag1", v["output_well"], v["note"]),
+                    ("Frag2", rep["output_well"], rep["note"]),
+                ],
+            })
+        return assemblies
+
+    # --- Independent double-locus: 3 fragments ---
+    if roles_present == {"Frag1", "Frag2", "Frag3"}:
+        frag1_variants = [r for r in rows if r["fragment_role"] == "Frag1"
+                           and r["reaction_type"] == "variant"]
+        frag2_variants = [r for r in rows if r["fragment_role"] == "Frag2"
+                           and r["reaction_type"] == "variant"]
+        frag3_reps = [r for r in rows if r["fragment_role"] == "Frag3"
+                      and r["reaction_type"] == "invariant_replicate"]
+        if not frag3_reps:
+            raise ValueError(f"Locus {locus}: no invariant Frag3 rep found — can't assemble.")
+
+        print(f"\n      Locus {locus} needs 3 fragments — please confirm which "
+              f"well is the WT choice at each varying site before I combine them.")
+        wt1 = prompt_choice(f"      Frag1 options for locus {locus} — which is WT?", frag1_variants)
+        wt2 = prompt_choice(f"      Frag2 options for locus {locus} — which is WT?", frag2_variants)
+
+        # Full factorial across Frag1 x Frag2, excluding only the WT+WT
+        # combination (that's identical to the standalone WT construct
+        # already made, so it's deliberately skipped). This naturally
+        # yields both single-mutant scans (v x WT2, WT1 x v) AND every
+        # double mutant (non-WT1 x non-WT2) in one rule.
+        assemblies = []
+        for v1 in frag1_variants:
+            for v2 in frag2_variants:
+                if v1["output_well"] == wt1["output_well"] and v2["output_well"] == wt2["output_well"]:
+                    continue
+                assemblies.append({
+                    "locus": locus,
+                    "fragments": [
+                        ("Frag1", v1["output_well"], v1["note"]),
+                        ("Frag2", v2["output_well"], v2["note"]),
+                    ],
+                })
+
+        # Distribute the invariant Frag3 closer round-robin, one rep per
+        # up to REPS_GROUP_SIZE assemblies (same rule as adjacent-pair Frag2).
+        # NOTE: Stage 1 sizes the number of Frag3 reps off (n1+n2) — enough
+        # for the scan-only design, not off (n1*n2-1) — what full-factorial
+        # actually needs. For 2 options per site these happen to coincide;
+        # for 3+ options per site they can diverge, so this errors loudly
+        # instead of silently over-drawing a rep well past what was made.
+        needed_reps = -(-len(assemblies) // REPS_GROUP_SIZE)  # ceil div
+        if needed_reps > len(frag3_reps):
+            raise ValueError(
+                f"Locus {locus}: full-factorial assembly needs {len(assemblies)} "
+                f"GG reactions ({needed_reps} Frag3 reps of {REPS_GROUP_SIZE} "
+                f"draws each), but Stage 1 only made {len(frag3_reps)} Frag3 "
+                f"rep(s) (it sizes reps off n1+n2, not the full-factorial "
+                f"count). Increase Frag3 replication in primer_pipeline.py "
+                f"for this locus before assembling it."
+            )
+        for i, a in enumerate(assemblies):
+            rep = frag3_reps[i // REPS_GROUP_SIZE]
+            a["fragments"].append(("Frag3", rep["output_well"], rep["note"]))
+        return assemblies
+
+    raise ValueError(f"Locus {locus}: unrecognized fragment-role combination {roles_present}")
+
+
+def interleave_wt(assemblies, block_size=4, wt_before=2):
+    """Pull the WT assembly out of the sequential stream, then re-insert a
+    repeated WT transfer (same source well every time) in fixed BLOCKS of
+    non-WT assemblies: within each block of `block_size` mutants, WT is
+    placed right after the first `wt_before` of them.
+
+    e.g. block_size=4, wt_before=2 -> mut, mut, WT, mut, mut | mut, mut, WT,
+    mut, mut | ... — gaps between WTs alternate 2, then 4, 4, 4, ... rather
+    than a flat "every N" interval.
+
+    A final partial block (fewer than block_size mutants left) still gets
+    its own WT after its first wt_before mutants (or after all of them, if
+    fewer than wt_before remain).
+    """
+    wt = next((a for a in assemblies if a["locus"] == "WT"), None)
+    others = [a for a in assemblies if a["locus"] != "WT"]
+    if wt is None or block_size <= 0 or wt_before <= 0:
+        return assemblies
+
+    def wt_copy():
+        return {"locus": "WT", "fragments": list(wt["fragments"])}
+
+    interleaved = []
+    n_wt_copies = 0
+    for start in range(0, len(others), block_size):
+        block = others[start:start + block_size]
+        interleaved.extend(block[:wt_before])
+        interleaved.append(wt_copy())
+        n_wt_copies += 1
+        interleaved.extend(block[wt_before:])
+
+    print(f"      Interleaved {n_wt_copies} WT control well(s) in blocks of "
+          f"{block_size} (WT after the first {wt_before} of each block).")
+    return interleaved
+
+
+def build_gg_plan(rows, wt_block_size=4, wt_before=2):
+    print("[2/5] Grouping fragments by locus and planning assemblies...")
+    by_locus = group_by_locus(rows)
+    all_assemblies = []
+    # WT first internally (doesn't matter — it's pulled out and
+    # re-interleaved next), then everything else in file order.
+    ordered_loci = sorted(by_locus.keys(), key=lambda l: (l != "WT",))
+    for locus in ordered_loci:
+        assemblies = plan_locus(locus, by_locus[locus])
+        print(f"      {locus}: {len(assemblies)} GG assembly(ies)")
+        all_assemblies.extend(assemblies)
+
+    all_assemblies = interleave_wt(all_assemblies, wt_block_size, wt_before)
+
+    if len(all_assemblies) > 96:
+        print(f"ERROR: {len(all_assemblies)} GG assemblies requested — exceeds "
+              f"the 96-well limit of a single plate! No files were written.")
+        sys.exit(1)
+
+    wells = well_generator()
+    for a in all_assemblies:
+        a["output_well"] = next(wells)
+    return all_assemblies
+
+
+def write_gg_plate_csv(assemblies, out_path):
+    print(f"[3/5] Writing human-readable GG plate -> {out_path}")
+    fields = ["output_well", "locus",
+              "Frag1", "Frag1_note", "Frag2", "Frag2_note", "Frag3", "Frag3_note"]
+    with open(out_path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields)
+        w.writeheader()
+        for a in assemblies:
+            row = {"output_well": a["output_well"], "locus": a["locus"],
+                   "Frag1": "", "Frag1_note": "", "Frag2": "", "Frag2_note": "",
+                   "Frag3": "", "Frag3_note": ""}
+            for role, well, note in a["fragments"]:
+                key = "Frag1" if role in ("Frag1", "Full-length") else role
+                row[key] = well
+                row[f"{key}_note"] = note
+            w.writerow(row)
+    print(f"      Done ({len(assemblies)} rows).")
+
+
+def build_and_write_biomek(assemblies, out_path):
+    print(f"[4/5] Building Biomek transfer list...")
+    picklist = []
+    for a in assemblies:
+        for role, well, note in a["fragments"]:
+            picklist.append({
+                "Name": f"{a['locus']}_{role}_{note}",
+                "Source Plate": SOURCE_PLATE_NAME,
+                "Source Well": well,
+                "Destination Plate": DEST_PLATE_NAME,
+                "Destination Well": a["output_well"],
+                "Volume": GG_VOLUME,
+            })
+    print(f"[5/5] Writing Biomek transfer list -> {out_path} ({len(picklist)} transfers)")
+    fields = ["Name", "Source Plate", "Source Well",
+              "Destination Plate", "Destination Well", "Volume"]
+    with open(out_path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields)
+        w.writeheader()
+        w.writerows(picklist)
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Stage 3: PCR_frag_amplification.csv -> Golden Gate assembly plan"
+    )
+    ap.add_argument("--plan", default=str(DEFAULT_PLAN_PATH),
+                     help="Path to PCR_frag_amplification.csv")
+    ap.add_argument("--outdir", default=str(DEFAULT_OUTDIR),
+                     help="Directory to write GG_plate.csv into")
+    ap.add_argument("--biomek-outdir", default=str(DEFAULT_BIOMEK_OUTDIR),
+                     help="Directory to write frags_to_GG.csv into")
+    ap.add_argument("--wt-block-size", type=int, default=4,
+                     help="Size of each mutant block for WT interleaving "
+                          "(default: 4). Set to 0 to disable interleaving "
+                          "(WT appears once, first).")
+    ap.add_argument("--wt-before", type=int, default=2,
+                     help="How many mutants precede the WT within each "
+                          "block (default: 2, so blocks read "
+                          "mut,mut,WT,mut,mut,...).")
+    args = ap.parse_args()
+
+    rows = load_plan(Path(args.plan))
+    assemblies = build_gg_plan(rows, wt_block_size=args.wt_block_size, wt_before=args.wt_before)
+
+    outdir = Path(args.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    biomek_outdir = Path(args.biomek_outdir)
+    biomek_outdir.mkdir(parents=True, exist_ok=True)
+
+    write_gg_plate_csv(assemblies, outdir / "GG_plate.csv")
+    build_and_write_biomek(assemblies, biomek_outdir / "frags_to_GG.csv")
+
+
+if __name__ == "__main__":
+    main()
