@@ -14,7 +14,7 @@ Writes two files:
                      which source well(s) feed it and the mutation at
                      each fragment, for eyeballing before you commit.
   - frags_to_GG.csv  the Biomek transfer list (one row per fragment-well
-                     -> GG-well pipetting action), volume 3.5 uL.
+                     -> GG-well pipetting action), volume 3.uL.
 
 Combining rules per locus type:
   - WT / gene-edge single fragment: 1 source well -> 1 GG well directly
@@ -54,7 +54,7 @@ import sys
 from pathlib import Path
 from collections import defaultdict
 
-GG_VOLUME = 3.5  # uL, flat volume for every fragment transfer into a GG well
+GG_VOLUME = 3  # uL, flat volume for every fragment transfer into a GG well
 SOURCE_PLATE_NAME = "PCR_frag_reaction"   # must match Stage 2's destination plate name
 DEST_PLATE_NAME = "GG_reaction"
 REPS_GROUP_SIZE = 3  # how many downstream assemblies one invariant rep well supports
@@ -65,6 +65,8 @@ DEFAULT_BIOMEK_OUTDIR = Path.cwd() / "outputs" / "Biomek"
 
 WELL_ROWS = "ABCDEFGH"
 
+def clean_name(text):
+    return " ".join(text.replace('"', "").replace(",", " ").split())
 
 def well_generator():
     col = 1
@@ -284,7 +286,7 @@ def build_and_write_biomek(assemblies, out_path):
     for a in assemblies:
         for role, well, note in a["fragments"]:
             picklist.append({
-                "Name": f"{a['locus']}_{role}_{note}",
+                "Name": clean_name(f"{a['locus']}_{role}_{note}"),
                 "Source Plate": SOURCE_PLATE_NAME,
                 "Source Well": well,
                 "Destination Plate": DEST_PLATE_NAME,

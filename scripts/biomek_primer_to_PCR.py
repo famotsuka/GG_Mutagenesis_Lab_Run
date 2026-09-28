@@ -28,12 +28,22 @@ import csv
 import sys
 from pathlib import Path
 
-PRIMER_VOLUME = 3.5  # uL, flat volume for every Fw and every Rv transfer
+PRIMER_VOLUME = 3  # uL, flat volume for every Fw and every Rv transfer
 DESTINATION_PLATE_NAME = "PCR_frag_reaction"
 MAX_WELLS_PER_PLATE = 96
 
 DEFAULT_PLAN_PATH = Path.cwd() / "outputs" / "PCR_frag_amplification.csv"
 DEFAULT_OUTDIR = Path.cwd() / "outputs" / "Biomek"
+
+
+def clean_name(text):
+    """Make a Name cell safe for the Biomek import: no commas and no
+    double quotes. The csv module wraps any cell containing a comma in
+    quotes (e.g. "WT_Full-length_WT, full-length single PCR"), and the
+    Biomek import does not accept quoted cells. Commas become spaces,
+    quotes are dropped, and runs of whitespace are collapsed."""
+    text = text.replace('"', "").replace(",", " ")
+    return " ".join(text.split())
 
 
 def load_plan(plan_path):
@@ -98,8 +108,9 @@ def validate_plan(rows):
           "and a unique destination well.")
 
 
-def build_picklist(rows):
-    print("[3/3] Building Biomek picklist (2 transfers per reaction)...")
+def build_picklist(rows, volume=PRIMER_VOLUME):
+    print(f"[3/3] Building Biomek picklist (2 transfers per reaction, "
+          f"{volume:g} uL each)...")
     picklist = []
     for r in rows:
         # Name tracks the fragment (locus, role, and the specific mutation/
@@ -107,7 +118,9 @@ def build_picklist(rows):
         # to the next (combinatorial assembly) stage. Both the Fw and Rv
         # transfer of one reaction share this Name, since they're two
         # halves of the same fragment landing in the same destination well.
-        name = f"{r.get('locus','')}_{r.get('fragment_role','')}_{r.get('note','')}"
+        name = clean_name(
+            f"{r.get('locus','')}_{r.get('fragment_role','')}_{r.get('note','')}"
+        )
         dest_well = r["output_well"]
         picklist.append({
             "Name": name,
@@ -115,7 +128,7 @@ def build_picklist(rows):
             "Source Well": r["fw_well"],
             "Destination Plate": DESTINATION_PLATE_NAME,
             "Destination Well": dest_well,
-            "Volume": PRIMER_VOLUME,
+            "Volume": f"{volume:g}",
         })
         picklist.append({
             "Name": name,
@@ -123,7 +136,7 @@ def build_picklist(rows):
             "Source Well": r["rv_well"],
             "Destination Plate": DESTINATION_PLATE_NAME,
             "Destination Well": dest_well,
-            "Volume": PRIMER_VOLUME,
+            "Volume": f"{volume:g}",
         })
     print(f"      Built {len(picklist)} transfer rows from {len(rows)} reactions.")
     return picklist
@@ -136,7 +149,11 @@ def write_picklist(picklist, outdir):
     fields = ["Name", "Source Plate", "Source Well",
               "Destination Plate", "Destination Well", "Volume"]
     with open(out_path, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=fields)
+        # QUOTE_NONE: the Biomek import can't read quoted cells, so if any
+        # cell ever contained a comma the writer errors out here instead of
+        # silently wrapping it in quotes.
+        w = csv.DictWriter(fh, fieldnames=fields, quoting=csv.QUOTE_NONE,
+                           escapechar=None)
         w.writeheader()
         w.writerows(picklist)
     print(f"      Written -> {out_path}")
@@ -154,11 +171,14 @@ def main():
     ap.add_argument("--outdir", default=str(DEFAULT_OUTDIR),
                      help="Directory to write the Biomek picklist into "
                           "(default: ./outputs/Biomek)")
+    ap.add_argument("--volume", type=float, default=PRIMER_VOLUME,
+                     help=f"Volume in uL for every Fw and Rv transfer "
+                          f"(default: {PRIMER_VOLUME:g})")
     args = ap.parse_args()
 
     rows = load_plan(Path(args.plan))
     validate_plan(rows)
-    picklist = build_picklist(rows)
+    picklist = build_picklist(rows, volume=args.volume)
     write_picklist(picklist, args.outdir)
 
 

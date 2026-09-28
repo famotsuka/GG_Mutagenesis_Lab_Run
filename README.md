@@ -15,14 +15,14 @@ Each experiment folder (a clone of this repo) supplies its own
 `inputs/` and generates its own `outputs/` — those aren't tracked in
 git since they're specific to one run, not to the tool.
 
-## Stage 1 — `scripts/primer_pipeline.py`
+## Stage 1 — `scripts/primer_to_PCR.py`
 
 Parses the plate-spec workbook into an annotated primer library, then
 works out which primer wells to pair per PCR reaction for a requested
 set of mutant loci (WT is always included).
 
 ```bash
-python scripts/primer_pipeline.py 260:261 323:324 175:228
+python scripts/primer_to_PCR.py 260:261 323:324 175:228
 ```
 
 - Auto-discovers the single `.xlsx` in `./inputs/` (or pass `--specs`).
