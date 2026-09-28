@@ -204,15 +204,17 @@ def plan_locus(locus, rows):
     raise ValueError(f"Locus {locus}: unrecognized fragment-role combination {roles_present}")
 
 
-def interleave_wt(assemblies, block_size=4, wt_before=2):
+def interleave_wt(assemblies, block_size=5, wt_before=2):
     """Pull the WT assembly out of the sequential stream, then re-insert a
     repeated WT transfer (same source well every time) in fixed BLOCKS of
     non-WT assemblies: within each block of `block_size` mutants, WT is
-    placed right after the first `wt_before` of them.
+    placed right after the first `wt_before` of them. Every assembly
+    (mutant or WT) is tagged with a 1-indexed "block" number, so the block
+    boundaries are visible in GG_plate.csv for downstream analysis.
 
-    e.g. block_size=4, wt_before=2 -> mut, mut, WT, mut, mut | mut, mut, WT,
-    mut, mut | ... — gaps between WTs alternate 2, then 4, 4, 4, ... rather
-    than a flat "every N" interval.
+    e.g. block_size=5, wt_before=2 -> mut, mut, WT, mut, mut, mut | mut,
+    mut, WT, mut, mut, mut | ... i.e. blocks of 6 total wells (5 mutants +
+    1 WT) with WT sitting at position 3 of each block.
 
     A final partial block (fewer than block_size mutants left) still gets
     its own WT after its first wt_before mutants (or after all of them, if
@@ -221,6 +223,8 @@ def interleave_wt(assemblies, block_size=4, wt_before=2):
     wt = next((a for a in assemblies if a["locus"] == "WT"), None)
     others = [a for a in assemblies if a["locus"] != "WT"]
     if wt is None or block_size <= 0 or wt_before <= 0:
+        for a in assemblies:
+            a["block"] = 1
         return assemblies
 
     def wt_copy():
@@ -228,19 +232,21 @@ def interleave_wt(assemblies, block_size=4, wt_before=2):
 
     interleaved = []
     n_wt_copies = 0
-    for start in range(0, len(others), block_size):
+    for block_num, start in enumerate(range(0, len(others), block_size), start=1):
         block = others[start:start + block_size]
-        interleaved.extend(block[:wt_before])
-        interleaved.append(wt_copy())
+        block_items = block[:wt_before] + [wt_copy()] + block[wt_before:]
+        for item in block_items:
+            item["block"] = block_num
+        interleaved.extend(block_items)
         n_wt_copies += 1
-        interleaved.extend(block[wt_before:])
 
     print(f"      Interleaved {n_wt_copies} WT control well(s) in blocks of "
-          f"{block_size} (WT after the first {wt_before} of each block).")
+          f"{block_size} mutants + 1 WT (WT after the first {wt_before} "
+          f"mutants of each block).")
     return interleaved
 
 
-def build_gg_plan(rows, wt_block_size=4, wt_before=2):
+def build_gg_plan(rows, wt_block_size=5, wt_before=2):
     print("[2/5] Grouping fragments by locus and planning assemblies...")
     by_locus = group_by_locus(rows)
     all_assemblies = []
@@ -278,13 +284,14 @@ def build_gg_plan(rows, wt_block_size=4, wt_before=2):
 
 def write_gg_plate_csv(assemblies, out_path):
     print(f"[3/5] Writing human-readable GG plate -> {out_path}")
-    fields = ["output_well", "locus",
+    fields = ["Block", "output_well", "locus",
               "Frag1", "Frag1_note", "Frag2", "Frag2_note", "Frag3", "Frag3_note"]
     with open(out_path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()
         for a in assemblies:
-            row = {"output_well": a["output_well"], "locus": a["locus"],
+            row = {"Block": f"{a.get('block', 1):02d}",
+                   "output_well": a["output_well"], "locus": a["locus"],
                    "Frag1": "", "Frag1_note": "", "Frag2": "", "Frag2_note": "",
                    "Frag3": "", "Frag3_note": ""}
             for role, well, note in a["fragments"]:
@@ -327,14 +334,15 @@ def main():
                      help="Directory to write GG_plate.csv into")
     ap.add_argument("--biomek-outdir", default=str(DEFAULT_BIOMEK_OUTDIR),
                      help="Directory to write frags_to_GG.csv into")
-    ap.add_argument("--wt-block-size", type=int, default=4,
-                     help="Size of each mutant block for WT interleaving "
-                          "(default: 4). Set to 0 to disable interleaving "
-                          "(WT appears once, first).")
+    ap.add_argument("--wt-block-size", type=int, default=5,
+                     help="Number of MUTANTS per block for WT interleaving "
+                          "(default: 5, giving 6-well blocks: 5 mutants + "
+                          "1 WT). Set to 0 to disable interleaving (WT "
+                          "appears once, first).")
     ap.add_argument("--wt-before", type=int, default=2,
                      help="How many mutants precede the WT within each "
                           "block (default: 2, so blocks read "
-                          "mut,mut,WT,mut,mut,...).")
+                          "mut,mut,WT,mut,mut,mut,...).")
     args = ap.parse_args()
 
     rows = load_plan(Path(args.plan))
