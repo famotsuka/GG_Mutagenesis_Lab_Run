@@ -116,9 +116,13 @@ def plan_locus(locus, rows):
     roles_present = set(r["fragment_role"] for r in rows)
 
     # --- WT / single-fragment (no combination needed) ---
+    # One assembly PER full-length reaction. WT has a single row, but gene-edge
+    # loci (e.g. 8:9) have many (one per Fw-primer variant), and each is its
+    # own construct — taking only rows[0] silently dropped all the others.
     if roles_present == {"Full-length"}:
-        r = rows[0]
-        return [{"locus": locus, "fragments": [("Full-length", r["output_well"], r["note"])]}]
+        return [{"locus": locus,
+                 "fragments": [("Full-length", r["output_well"], r["note"])]}
+                for r in rows]
 
     # --- Adjacent-pair locus: 2 fragments ---
     if roles_present == {"Frag1", "Frag2"}:
@@ -245,6 +249,17 @@ def build_gg_plan(rows, wt_block_size=4, wt_before=2):
     ordered_loci = sorted(by_locus.keys(), key=lambda l: (l != "WT",))
     for locus in ordered_loci:
         assemblies = plan_locus(locus, by_locus[locus])
+        used = {(role, well) for a in assemblies for role, well, _ in a["fragments"]}
+        dropped = [r for r in by_locus[locus]
+                   if r["reaction_type"] == "variant"
+                   and (r["fragment_role"], r["output_well"]) not in used]
+        if dropped:
+            raise ValueError(
+                f"Locus {locus}: {len(dropped)} variant fragment(s) were PCR'd "
+                f"but never used in any assembly (wells: "
+                f"{', '.join(r['output_well'] for r in dropped)}). Refusing to "
+                f"continue rather than silently dropping constructs."
+            )
         print(f"      {locus}: {len(assemblies)} GG assembly(ies)")
         all_assemblies.extend(assemblies)
 
