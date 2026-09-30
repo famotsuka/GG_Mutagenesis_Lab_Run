@@ -74,6 +74,20 @@ python scripts/frags_to_GG.py
   `outputs/Biomek/frags_to_GG.csv` (the Biomek transfer list, 3.5 uL
   per fragment).
 
+## Stage 4 — `scripts/plating_ID.py`
+ - Script to generate Ids for the FACS assay.
+ - Usage example:
+ ```bash
+python scripts/plating_ID.py outputs/GG_plate.csv --date 261001 --block_range 1-1 --missing D01 E01 --replicates 4 --time 2h
+```
+ - Features:
+Original GG well = output_well from CSV
+Agar plate Well = column-wise position in a 24-well plate (A-D rows, 01-06 cols), assigned sequentially across all samples in selected blocks
+Sample = Frag1_note (truncated for WT to just WT, missing→missing)
+FACS_well = sequential 96-well position (A-H, 01-12) assigned to each replicate row across all replicates of all samples
+ID = date_FACSwell_Sample_time_RepNN or missing
+
+
 ## Known gaps
 
 - `LOCUS_OVERRIDES` (Stage 1) only covers the loci validated so far
