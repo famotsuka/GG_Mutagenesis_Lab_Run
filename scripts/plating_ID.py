@@ -99,7 +99,7 @@ def main():
 
     # Filter blocks
     mask = (df["Block"] >= start_block) & (df["Block"] <= end_block)
-    selected = df[mask].reset_index(drop=True)
+    selected = df[mask]  # keep original index: agar well position is global across blocks
 
     if selected.empty:
         sys.exit(f"ERROR: No rows found for block range {args.block_range}")
@@ -112,7 +112,7 @@ def main():
 
     for sample_idx, row in selected.iterrows():
         gg_well = row["output_well"]
-        agar_well = well_24(sample_idx)
+        agar_well = well_24(sample_idx % 24)  # new agar plate every 24 samples (4 blocks)
         is_missing = gg_well in missing_set
         sname = "missing" if is_missing else sample_name(row)
 
