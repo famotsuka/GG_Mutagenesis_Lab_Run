@@ -220,29 +220,43 @@ def interleave_wt(assemblies, block_size=5, wt_before=2):
     its own WT after its first wt_before mutants (or after all of them, if
     fewer than wt_before remain).
     """
-    wt = next((a for a in assemblies if a["locus"] == "WT"), None)
+    # All WT source reactions (A01, plus A07 when Stage 1 made a 2nd WT).
+    wt_sources = [a for a in assemblies if a["locus"] == "WT"]
     others = [a for a in assemblies if a["locus"] != "WT"]
-    if wt is None or block_size <= 0 or wt_before <= 0:
+    if not wt_sources or block_size <= 0 or wt_before <= 0:
         for a in assemblies:
             a["block"] = 1
         return assemblies
 
-    def wt_copy():
-        return {"locus": "WT", "fragments": list(wt["fragments"])}
+    n_blocks = -(-len(others) // block_size)  # ceil div
+
+    # Split the WT copies into contiguous, near-equal chunks, one per WT
+    # source well, in source order: first chunk of blocks draws from A01,
+    # next chunk from A07. Extra copy (odd count) goes to the last source.
+    k = len(wt_sources)
+    base, extra = divmod(n_blocks, k)
+    source_for_block = []
+    for i, src in enumerate(wt_sources):
+        source_for_block += [src] * (base + (1 if i >= k - extra else 0))
+
+    def wt_copy(src):
+        return {"locus": "WT", "fragments": list(src["fragments"])}
 
     interleaved = []
-    n_wt_copies = 0
     for block_num, start in enumerate(range(0, len(others), block_size), start=1):
         block = others[start:start + block_size]
-        block_items = block[:wt_before] + [wt_copy()] + block[wt_before:]
+        src = source_for_block[block_num - 1]
+        block_items = block[:wt_before] + [wt_copy(src)] + block[wt_before:]
         for item in block_items:
             item["block"] = block_num
         interleaved.extend(block_items)
-        n_wt_copies += 1
 
-    print(f"      Interleaved {n_wt_copies} WT control well(s) in blocks of "
+    split = ", ".join(
+        f"{source_for_block.count(s)} from {s['fragments'][0][1]}" for s in wt_sources
+    )
+    print(f"      Interleaved {n_blocks} WT control well(s) in blocks of "
           f"{block_size} mutants + 1 WT (WT after the first {wt_before} "
-          f"mutants of each block).")
+          f"mutants of each block): {split}.")
     return interleaved
 
 
