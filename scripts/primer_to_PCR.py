@@ -95,6 +95,11 @@ LOCUS_OVERRIDES = {
 
 WELL_ROWS = "ABCDEFGH"
 
+# If more than HALF_PLATE reactions are planned, a second WT reaction is
+# placed at SECOND_WT_WELL (A07 = first well of plate half 2).
+HALF_PLATE = 48
+SECOND_WT_WELL = "A07"
+
 
 # ---------------------------------------------------------------------------
 # Step 1: parse the raw plate spec file into a structured primer library
@@ -387,7 +392,6 @@ def build_PCR_frag_amplification(loci_args, specs_path, outdir):
 
     print(f"[3/4] Planning reactions for: WT + {', '.join(loci_args)}")
     all_rows = []
-    wells = well_generator()
 
     constructs = [("WT", [])] + [parse_locus_arg(a) for a in loci_args]
     for label, positions in constructs:
@@ -398,8 +402,24 @@ def build_PCR_frag_amplification(loci_args, specs_path, outdir):
               f"({n_var} variant, {n_inv} invariant reps)")
         for r in reactions:
             r["locus"] = label
-            r["output_well"] = next(wells)
             all_rows.append(r)
+
+    # --- Second WT for the right half of the plate ---
+    # If reactions spill past column 6 (48 wells), put an extra WT in A07
+    # (the 49th well in column-wise fill) and shift the rest down by one.
+    if len(all_rows) > HALF_PLATE:
+        wt2 = dict(plan_for_locus(idx, "WT", [])[0])
+        wt2["locus"] = "WT"
+        wt2["note"] = "WT, full-length single PCR (2nd WT, plate half 2)"
+        all_rows.insert(HALF_PLATE, wt2)
+        print(f"      WT: +1 extra PCR reaction in {SECOND_WT_WELL} "
+              f"({len(all_rows) - 1} reactions > {HALF_PLATE})")
+
+    wells = well_generator()
+    for r in all_rows:
+        r["output_well"] = next(wells)
+    if len(all_rows) > HALF_PLATE:
+        assert all_rows[HALF_PLATE]["output_well"] == SECOND_WT_WELL
 
     # --- Safety check: ensure we do not exceed 96 wells ---
     # Runs BEFORE the file is opened for writing, so a plan that doesn't
