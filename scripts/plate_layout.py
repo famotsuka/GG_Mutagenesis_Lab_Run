@@ -15,6 +15,7 @@ in GG_plate.csv are left blank/grey.
 Usage:
     python plate_layout.py
     python plate_layout.py --plan outputs/GG_plate.csv --outdir outputs
+    python plate_layout.py --missing D01 E01
 """
 
 import argparse
@@ -31,6 +32,8 @@ WELL_ROWS = "ABCDEFGH"
 N_COLS = 12
 WT_COLOR = "#d9d9d9"
 EMPTY_COLOR = "#f7f7f7"
+MISSING_COLOR = "#ffffff"
+MISSING_EDGE = "#d62728"
 PALETTE = [
     "#a6cee3", "#b2df8a", "#fdbf6f", "#cab2d6", "#fb9a99",
     "#8dd3c7", "#ffed6f", "#bebada", "#fccde5", "#ccebc5",
@@ -79,7 +82,7 @@ def assign_colors(rows):
     return colors
 
 
-def render_plate(rows, out_path, title):
+def render_plate(rows, out_path, title, missing=()):
     print("[2/3] Laying out the 96-well grid...")
     by_well = {}
     skipped = []
@@ -94,6 +97,17 @@ def render_plate(rows, out_path, title):
               f"well label: {', '.join(skipped)}")
 
     colors = assign_colors(rows)
+
+    missing_set = set(missing)
+    planned = {r["output_well"] for r in rows}
+    unknown = sorted(missing_set - planned)
+    if unknown:
+        print(f"      !! --missing well(s) not in GG_plate.csv, ignored: "
+              f"{', '.join(unknown)}")
+    missing_set &= planned
+    if missing_set:
+        print(f"      Marking {len(missing_set)} well(s) as missing: "
+              f"{', '.join(sorted(missing_set))}")
 
     fig, ax = plt.subplots(figsize=(N_COLS * 1.3, len(WELL_ROWS) * 1.1))
     ax.set_xlim(0, N_COLS)
@@ -113,15 +127,25 @@ def render_plate(rows, out_path, title):
         for c in range(N_COLS):
             well_key = (row_letter, c + 1)
             r = by_well.get(well_key)
+            well_label = f"{row_letter}{c+1:02d}"
+            is_missing = r is not None and well_label in missing_set
             color = colors.get(r["locus"], EMPTY_COLOR) if r else EMPTY_COLOR
             box = FancyBboxPatch(
                 (c + 0.06, ri + 0.06), 0.88, 0.88,
                 boxstyle="round,pad=0.02,rounding_size=0.08",
-                linewidth=0.8, edgecolor="#888888", facecolor=color,
+                linewidth=2.0 if is_missing else 0.8,
+                edgecolor=MISSING_EDGE if is_missing else "#888888",
+                facecolor=MISSING_COLOR if is_missing else color,
+                hatch="////" if is_missing else None,
             )
             ax.add_patch(box)
-            if r:
-                well_label = f"{row_letter}{c+1:02d}"
+            if is_missing:
+                label_bg = dict(facecolor="white", edgecolor="none", pad=1.5)
+                ax.text(c + 0.5, ri + 0.28, well_label, ha="center", va="center",
+                        fontsize=7, weight="bold", bbox=label_bg)
+                ax.text(c + 0.5, ri + 0.62, "MISSING", ha="center", va="center",
+                        fontsize=7, weight="bold", color=MISSING_EDGE, bbox=label_bg)
+            elif r:
                 note = r.get("Frag1_note", "") or ""
                 wrapped = "\n".join(textwrap.wrap(note, width=12)[:3])
                 ax.text(c + 0.5, ri + 0.28, well_label, ha="center", va="center",
@@ -133,6 +157,10 @@ def render_plate(rows, out_path, title):
     handles = [plt.Rectangle((0, 0), 1, 1, facecolor=col, edgecolor="#888888")
                for col in colors.values()]
     labels = list(colors.keys())
+    if missing_set:
+        handles.append(plt.Rectangle((0, 0), 1, 1, facecolor=MISSING_COLOR,
+                                     edgecolor=MISSING_EDGE, hatch="////"))
+        labels.append("missing")
     ax.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, -0.02),
                ncol=min(6, len(labels)), fontsize=8, frameon=False)
 
@@ -152,12 +180,16 @@ def main():
                      help="Directory to write the plate map image into")
     ap.add_argument("--title", default="GG assembly plate layout",
                      help="Title printed at the top of the plate map")
+    ap.add_argument("--missing", nargs="*", default=[],
+                     help="GG output_well values to mark as missing, "
+                          "e.g. D01 E01 (same as plating_ID.py)")
     args = ap.parse_args()
 
     rows = load_plan(Path(args.plan))
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    render_plate(rows, outdir / "GG_plate_layout.png", args.title)
+    render_plate(rows, outdir / "GG_plate_layout.png", args.title,
+                 missing=args.missing)
 
 
 if __name__ == "__main__":
