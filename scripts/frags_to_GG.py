@@ -31,11 +31,15 @@ Combining rules per locus type:
     closer) is distributed round-robin, one rep per up to 3 assemblies,
     same as the adjacent-pair rule.
 
-    PCR_frag_amplification.csv has no way to tell, on its own, which
-    Frag1/Frag2 well is the WT choice at that site (the WT/MUT tag isn't
-    carried into its `note` column) — so for every 3-fragment locus this
-    script INTERACTIVELY ASKS which well is WT, once for Frag1 and once
-    for Frag2, and will not proceed on that locus until you confirm.
+    --three-frag-mode scan makes only the single-site assemblies
+    (n1+n2-2). Use the same mode as primer_to_PCR.py, which sizes the
+    PCRs for it: in factorial mode it makes extra replicate wells
+    (reaction_type 'variant_replicate', same variant_id) for site options
+    drawn more than 3 times, and this script spreads the draws over them.
+
+    The WT option at each site is read from the ' WT' mark Stage 1 puts at
+    the end of its note. For older plan files without that mark, the
+    script asks which well is WT.
 
 WT interleaving: rather than appearing once at the start, the WT
 construct is re-inserted as a repeated control (same source well every
@@ -109,7 +113,7 @@ def prompt_choice(prompt_text, options):
         print(f"      Not a valid choice, try again.")
 
 
-def plan_locus(locus, rows):
+def plan_locus(locus, rows, three_frag_mode="factorial"):
     """Returns a list of assembly dicts:
        {"locus", "fragments": [(fragment_role, well, note), ...]}
     """
@@ -156,27 +160,65 @@ def plan_locus(locus, rows):
         if not frag3_reps:
             raise ValueError(f"Locus {locus}: no invariant Frag3 rep found — can't assemble.")
 
-        print(f"\n      Locus {locus} needs 3 fragments — please confirm which "
-              f"well is the WT choice at each varying site before I combine them.")
-        wt1 = prompt_choice(f"      Frag1 options for locus {locus} — which is WT?", frag1_variants)
-        wt2 = prompt_choice(f"      Frag2 options for locus {locus} — which is WT?", frag2_variants)
+        # WT option per site: Stage 1 now marks it with ' WT' at the end of
+        # the note (from the IDT (WT,...) tag). Older plans lack the mark,
+        # so fall back to asking.
+        def pick_wt(role, options):
+            marked = [r for r in options
+                      if (r.get("variant_id") or r["note"]).endswith(" WT")]
+            if len(marked) == 1:
+                print(f"      {locus} {role}: WT option is {marked[0]['output_well']} "
+                      f"({marked[0]['note']}), from the primer's WT tag.")
+                return marked[0]
+            if len(marked) == 0:
+                print(f"\n      Locus {locus}: no WT-tagged {role} option in the plan — "
+                      f"please confirm which well is WT.")
+            return prompt_choice(f"      {role} options for locus {locus} — which is WT?", options)
+        wt1 = pick_wt("Frag1", frag1_variants)
+        wt2 = pick_wt("Frag2", frag2_variants)
 
-        # Full factorial across Frag1 x Frag2, excluding only the WT+WT
-        # combination (that's identical to the standalone WT construct
-        # already made, so it's deliberately skipped). This naturally
-        # yields both single-mutant scans (v x WT2, WT1 x v) AND every
-        # double mutant (non-WT1 x non-WT2) in one rule.
+        # Replicate PCR wells of the same site option (reaction_type
+        # 'variant_replicate', same variant_id). Each well serves at most
+        # REPS_GROUP_SIZE GG draws, like the invariant reps.
+        def pool(primary):
+            vid = primary.get("variant_id") or ""
+            reps = [r for r in rows if r["reaction_type"] == "variant_replicate"
+                    and r["fragment_role"] == primary["fragment_role"]
+                    and vid and r.get("variant_id") == vid]
+            return [primary] + reps
+        pools = {r["output_well"]: pool(r) for r in frag1_variants + frag2_variants}
+        draws = defaultdict(int)
+
+        def draw(primary):
+            wells = pools[primary["output_well"]]
+            k = draws[primary["output_well"]]
+            draws[primary["output_well"]] += 1
+            if k // REPS_GROUP_SIZE >= len(wells):
+                raise ValueError(
+                    f"Locus {locus}: {primary['note']} is needed in more than "
+                    f"{len(wells) * REPS_GROUP_SIZE} assemblies but only "
+                    f"{len(wells)} PCR well(s) were made. Regenerate the plan "
+                    f"with primer_to_PCR.py --three-frag-mode {three_frag_mode}.")
+            w = wells[k // REPS_GROUP_SIZE]
+            return (primary["fragment_role"], w["output_well"], w["note"])
+
+        # mode "scan" (default): single-site scans only — each non-WT Frag1
+        #   with WT Frag2, and WT Frag1 with each non-WT Frag2 (n1+n2-2
+        #   assemblies). This is what Stage 1 sized the Frag3 reps for.
+        # mode "factorial": every Frag1 x Frag2 combination except WT+WT
+        #   (n1*n2-1), i.e. the scans plus all double mutants.
+        is_wt1 = lambda v: v["output_well"] == wt1["output_well"]
+        is_wt2 = lambda v: v["output_well"] == wt2["output_well"]
         assemblies = []
         for v1 in frag1_variants:
             for v2 in frag2_variants:
-                if v1["output_well"] == wt1["output_well"] and v2["output_well"] == wt2["output_well"]:
+                if is_wt1(v1) and is_wt2(v2):
+                    continue
+                if three_frag_mode == "scan" and not (is_wt1(v1) or is_wt2(v2)):
                     continue
                 assemblies.append({
                     "locus": locus,
-                    "fragments": [
-                        ("Frag1", v1["output_well"], v1["note"]),
-                        ("Frag2", v2["output_well"], v2["note"]),
-                    ],
+                    "fragments": [draw(v1), draw(v2)],
                 })
 
         # Distribute the invariant Frag3 closer round-robin, one rep per
@@ -189,13 +231,21 @@ def plan_locus(locus, rows):
         needed_reps = -(-len(assemblies) // REPS_GROUP_SIZE)  # ceil div
         if needed_reps > len(frag3_reps):
             raise ValueError(
-                f"Locus {locus}: full-factorial assembly needs {len(assemblies)} "
+                f"Locus {locus}: {three_frag_mode} assembly needs {len(assemblies)} "
                 f"GG reactions ({needed_reps} Frag3 reps of {REPS_GROUP_SIZE} "
                 f"draws each), but Stage 1 only made {len(frag3_reps)} Frag3 "
                 f"rep(s) (it sizes reps off n1+n2, not the full-factorial "
-                f"count). Increase Frag3 replication in primer_pipeline.py "
-                f"for this locus before assembling it."
+                f"count). Regenerate the plan with primer_to_PCR.py "
+                f"--three-frag-mode {three_frag_mode}, or use the same mode here "
+                f"as the plan was made with."
             )
+        wt_wells1 = {r["output_well"] for r in pools[wt1["output_well"]]}
+        wt_wells2 = {r["output_well"] for r in pools[wt2["output_well"]]}
+        n_double = sum(1 for a in assemblies
+                       if a["fragments"][0][1] not in wt_wells1
+                       and a["fragments"][1][1] not in wt_wells2)
+        print(f"      {locus} ({three_frag_mode}): {len(assemblies) - n_double} "
+              f"single-site + {n_double} double-mutant assemblies.")
         for i, a in enumerate(assemblies):
             rep = frag3_reps[i // REPS_GROUP_SIZE]
             a["fragments"].append(("Frag3", rep["output_well"], rep["note"]))
@@ -260,7 +310,7 @@ def interleave_wt(assemblies, block_size=5, wt_before=2):
     return interleaved
 
 
-def build_gg_plan(rows, wt_block_size=5, wt_before=2):
+def build_gg_plan(rows, wt_block_size=5, wt_before=2, three_frag_mode="factorial"):
     print("[2/5] Grouping fragments by locus and planning assemblies...")
     by_locus = group_by_locus(rows)
     all_assemblies = []
@@ -268,7 +318,7 @@ def build_gg_plan(rows, wt_block_size=5, wt_before=2):
     # re-interleaved next), then everything else in file order.
     ordered_loci = sorted(by_locus.keys(), key=lambda l: (l != "WT",))
     for locus in ordered_loci:
-        assemblies = plan_locus(locus, by_locus[locus])
+        assemblies = plan_locus(locus, by_locus[locus], three_frag_mode)
         used = {(role, well) for a in assemblies for role, well, _ in a["fragments"]}
         dropped = [r for r in by_locus[locus]
                    if r["reaction_type"] == "variant"
@@ -357,10 +407,17 @@ def main():
                      help="How many mutants precede the WT within each "
                           "block (default: 2, so blocks read "
                           "mut,mut,WT,mut,mut,mut,...).")
+    ap.add_argument("--three-frag-mode", choices=["scan", "factorial"],
+                     default="factorial",
+                     help="For 3-fragment loci (11:79, 23:105, 175:228): "
+                          "'factorial' (default) = every site-A x site-B "
+                          "combination except WT+WT; 'scan' = single-site "
+                          "mutants only. Use the same mode as primer_to_PCR.py.")
     args = ap.parse_args()
 
     rows = load_plan(Path(args.plan))
-    assemblies = build_gg_plan(rows, wt_block_size=args.wt_block_size, wt_before=args.wt_before)
+    assemblies = build_gg_plan(rows, wt_block_size=args.wt_block_size, wt_before=args.wt_before,
+                               three_frag_mode=args.three_frag_mode)
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)

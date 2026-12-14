@@ -255,7 +255,21 @@ def classify_locus(positions):
     return "independent_double", {}
 
 
-def plan_for_locus(idx, locus_label, positions):
+def mut_note(v):
+    """'23S(TCG)' etc.; a primer whose every site is tagged WT in its IDT
+    name (e.g. Rv_23:TCG>TCG(WT,S)) gets ' WT' appended, so Stage 3 can
+    find the WT option without asking."""
+    note = "; ".join(f"{m['position']}{m['aa']}({m['codon_to']})" for m in v["mutations"])
+    if v["mutations"] and all(m["tag"] == "WT" for m in v["mutations"]):
+        note += " WT"
+    return note
+
+
+def is_wt_primer(v):
+    return bool(v["mutations"]) and all(m["tag"] == "WT" for m in v["mutations"])
+
+
+def plan_for_locus(idx, locus_label, positions, three_frag_mode="factorial"):
     """Returns a list of reaction dicts: fragment role, reaction type,
     fw/rv source (plate, well), and a human-readable note."""
     reactions = []
@@ -279,7 +293,7 @@ def plan_for_locus(idx, locus_label, positions):
                 "fragment_role": "Full-length", "reaction_type": "variant",
                 "fw_primer": v["plate"], "fw_well": v["well"],
                 "rv_primer": idx["cloning_rv"]["plate"], "rv_well": idx["cloning_rv"]["well"],
-                "note": "; ".join(f"{m['position']}{m['aa']}({m['codon_to']})" for m in v["mutations"]),
+                "note": mut_note(v),
             })
         return reactions
 
@@ -291,7 +305,7 @@ def plan_for_locus(idx, locus_label, positions):
                 "fragment_role": "Frag1", "reaction_type": "variant",
                 "fw_primer": idx["cloning_fw"]["plate"], "fw_well": idx["cloning_fw"]["well"],
                 "rv_primer": v["plate"], "rv_well": v["well"],
-                "note": "; ".join(f"{m['position']}{m['aa']}({m['codon_to']})" for m in v["mutations"]),
+                "note": mut_note(v),
             })
         n_invariant = math.ceil(len(frag1_variants) / INVARIANT_REPS_PER)
         frag2_starts = idx["invariant_starts"].get(((p1, p2), "Frag2"), [])
@@ -314,21 +328,46 @@ def plan_for_locus(idx, locus_label, positions):
         site_a_variants = variants_exact(idx, p1)
         site_b_variants = variants_exact(idx, p2)
 
+        n_a, n_b = len(site_a_variants), len(site_b_variants)
+
+        def n_wells(v, n_other, other_has_wt):
+            """How many PCR wells this site variant needs: one well per
+            INVARIANT_REPS_PER downstream GG draws. In factorial mode each
+            option is combined with every option at the other site (minus
+            the WT+WT pair); in scan mode a non-WT option is used once and
+            the WT option once per non-WT option at the other site."""
+            if three_frag_mode == "factorial":
+                uses = n_other - (1 if is_wt_primer(v) and other_has_wt else 0)
+            else:
+                uses = (n_other - (1 if other_has_wt else 0)) if is_wt_primer(v) else 1
+            return max(1, math.ceil(uses / INVARIANT_REPS_PER))
+
+        a_has_wt = any(is_wt_primer(v) for v in site_a_variants)
+        b_has_wt = any(is_wt_primer(v) for v in site_b_variants)
+
+        def add_variant(role, fw_plate, fw_well, rv_plate, rv_well, v, n_other, other_has_wt):
+            k = n_wells(v, n_other, other_has_wt)
+            for j in range(k):
+                reactions.append({
+                    "fragment_role": role,
+                    "reaction_type": "variant" if j == 0 else "variant_replicate",
+                    "fw_primer": fw_plate, "fw_well": fw_well,
+                    "rv_primer": rv_plate, "rv_well": rv_well,
+                    "note": mut_note(v) + (f" rep {j+1}/{k}" if k > 1 else ""),
+                    "variant_id": mut_note(v),
+                })
+
         for v in site_a_variants:
             if site_a_dir == "Fw":
                 reactions.append({
                     "fragment_role": "Frag1", "reaction_type": "variant",
                     "fw_primer": v["plate"], "fw_well": v["well"],
                     "rv_primer": "?", "rv_well": "?(Frag1 fixed end not resolved for this locus)",
-                    "note": "; ".join(f"{m['position']}{m['aa']}({m['codon_to']})" for m in v["mutations"]),
+                    "note": mut_note(v),
                 })
             else:
-                reactions.append({
-                    "fragment_role": "Frag1", "reaction_type": "variant",
-                    "fw_primer": idx["cloning_fw"]["plate"], "fw_well": idx["cloning_fw"]["well"],
-                    "rv_primer": v["plate"], "rv_well": v["well"],
-                    "note": "; ".join(f"{m['position']}{m['aa']}({m['codon_to']})" for m in v["mutations"]),
-                })
+                add_variant("Frag1", idx["cloning_fw"]["plate"], idx["cloning_fw"]["well"],
+                            v["plate"], v["well"], v, n_b, b_has_wt)
 
         frag2_starts = idx["invariant_starts"].get(((p1, p2), "Frag2"), [])
         if not frag2_starts:
@@ -336,15 +375,18 @@ def plan_for_locus(idx, locus_label, positions):
         else:
             src = frag2_starts[0]
             for v in site_b_variants:
-                reactions.append({
-                    "fragment_role": "Frag2", "reaction_type": "variant",
-                    "fw_primer": src["plate"], "fw_well": src["well"],
-                    "rv_primer": v["plate"], "rv_well": v["well"],
-                    "note": "; ".join(f"{m['position']}{m['aa']}({m['codon_to']})" for m in v["mutations"]),
-                })
+                add_variant("Frag2", src["plate"], src["well"],
+                            v["plate"], v["well"], v, n_a, a_has_wt)
 
-        n_variant_total = len(site_a_variants) + len(site_b_variants)
-        n_invariant = math.ceil(n_variant_total / INVARIANT_REPS_PER)
+        # Frag3 goes into every assembly: n_a*n_b - 1 (factorial, WT+WT
+        # excluded) or n_a + n_b - 2 (scan: single-site mutants only).
+        if three_frag_mode == "factorial":
+            n_assemblies = n_a * n_b - (1 if a_has_wt and b_has_wt else 0)
+        else:
+            n_assemblies = n_a + n_b - (2 if a_has_wt and b_has_wt else 0)
+        n_invariant = math.ceil(n_assemblies / INVARIANT_REPS_PER)
+        print(f"      {locus_label} ({three_frag_mode}): {n_a} x {n_b} site options "
+              f"-> {n_assemblies} GG assemblies, {n_invariant} Frag3 reps")
         frag3_starts = idx["invariant_starts"].get(((p1, p2), "Frag3"), [])
         if not frag3_starts:
             print(f"      !! WARNING: no invariant Frag3 start primer found for locus {locus_label}")
@@ -380,7 +422,7 @@ def parse_locus_arg(arg):
     return arg, positions
 
 
-def build_PCR_frag_amplification(loci_args, specs_path, outdir):
+def build_PCR_frag_amplification(loci_args, specs_path, outdir, three_frag_mode="factorial"):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     library_csv = outdir / "primer_library_annotated.csv"
@@ -395,9 +437,10 @@ def build_PCR_frag_amplification(loci_args, specs_path, outdir):
 
     constructs = [("WT", [])] + [parse_locus_arg(a) for a in loci_args]
     for label, positions in constructs:
-        reactions = plan_for_locus(idx, label, positions)
+        reactions = plan_for_locus(idx, label, positions, three_frag_mode)
         n_var = sum(1 for r in reactions if r["reaction_type"] == "variant")
         n_inv = sum(1 for r in reactions if r["reaction_type"] in ("invariant_replicate", "invariant"))
+        n_var += sum(1 for r in reactions if r["reaction_type"] == "variant_replicate")
         print(f"      {label}: {len(reactions)} PCR reaction(s) "
               f"({n_var} variant, {n_inv} invariant reps)")
         for r in reactions:
@@ -431,12 +474,12 @@ def build_PCR_frag_amplification(loci_args, specs_path, outdir):
 
     print(f"[4/4] Writing assembly plan -> {plan_csv} ({len(all_rows)} reactions total)")
     fields = ["output_well", "locus", "fragment_role", "reaction_type",
-              "fw_primer", "fw_well", "rv_primer", "rv_well", "note"]
+              "fw_primer", "fw_well", "rv_primer", "rv_well", "note", "variant_id"]
     with open(plan_csv, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()
         for r in all_rows:
-            w.writerow({k: r[k] for k in fields})
+            w.writerow({k: r.get(k, "") for k in fields})
 
     return all_rows
 
@@ -454,9 +497,14 @@ def main():
                      help="Directory to write primer_library_annotated.csv "
                           "and PCR_frag_amplification.csv into (default: "
                           "./outputs relative to your current directory)")
+    ap.add_argument("--three-frag-mode", choices=["factorial", "scan"], default="factorial",
+                     help="3-fragment loci (11:79, 23:105, 175:228): 'factorial' "
+                          "(default) sizes PCRs for every site-A x site-B "
+                          "combination; 'scan' for single-site mutants only. "
+                          "Use the same mode in frags_to_GG.py.")
     args = ap.parse_args()
     specs_path = args.specs or _discover_specs_path()
-    build_PCR_frag_amplification(args.loci, specs_path, args.outdir)
+    build_PCR_frag_amplification(args.loci, specs_path, args.outdir, args.three_frag_mode)
 
 
 if __name__ == "__main__":

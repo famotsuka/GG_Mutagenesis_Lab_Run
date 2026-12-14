@@ -4,12 +4,12 @@ ddlA codon-covariation PCR assembly pipeline — Stage 2
 =======================================================
 
 Converts Stage 1's `PCR_frag_amplification.csv` (one row per PCR reaction:
-a Fw source well + a Rv source well -> one destination well) into a Biomek
-liquid-handler picklist (one row per individual pipetting transfer).
+a Fw source well + a Rv source well -> one destination well) into two Biomek
+liquid-handler picklists: biomek_primer_to_PCR_Fw.csv (Fw-primer transfers)
+and biomek_primer_to_PCR_Rv.csv (Rv-primer transfers), in the same well order.
 
-Each input reaction becomes exactly TWO output rows — a Fw-primer transfer
-and a Rv-primer transfer — both aimed at the SAME destination well, because
-both rows are read off the SAME input row. That's what keeps the Fw/Rv
+Each input reaction becomes exactly one row in each file, both aimed at the
+SAME destination well, because both rows are read off the SAME input row. That's what keeps the Fw/Rv
 pairing correct: the pairing was already locked in when Stage 1 built
 PCR_frag_amplification.csv, and this script never re-derives or re-matches
 primers, it only melts 1 row -> 2 rows. If that link were ever broken (e.g.
@@ -25,6 +25,7 @@ Usage:
 
 import argparse
 import csv
+import re
 import sys
 from pathlib import Path
 
@@ -59,6 +60,36 @@ def load_plan(plan_path):
     return rows
 
 
+LOCUS_RE = re.compile(r"^(WT|\d+:\d+)$")
+
+
+def check_locus(i, r):
+    """Catch a locus that Excel has turned into a time or number.
+
+    A CSV has no cell types, so Python always reads '23:105' as text. The
+    damage happens only if the CSV is opened in Excel and saved again:
+    Excel reads '23:105' as 23 h 105 min and may write it back as
+    '24:45:00', '24:45' or a fraction such as '1.03125'. '24:45' still
+    looks like a valid locus, so the codon numbers in the note are checked
+    against the locus too (e.g. note '23S(TCG)' must belong to locus
+    23:105)."""
+    locus = (r.get("locus") or "").strip()
+    where = f"Row {i} (well={r.get('output_well')})"
+    if not LOCUS_RE.match(locus):
+        return [f"{where}: locus {locus!r} is not 'WT' or 'N:M'. If it looks "
+                f"like a time or a number, Excel converted it — restore it "
+                f"(e.g. '23:105') in a text editor, not Excel."]
+    if locus == "WT":
+        return []
+    sites = set(locus.split(":"))
+    in_note = set(re.findall(r"(\d+)[A-Z]\(", r.get("note") or ""))
+    if not in_note <= sites:
+        return [f"{where}: note {r.get('note')!r} names codon(s) "
+                f"{sorted(in_note - sites)} not in locus {locus!r}. The locus "
+                f"was probably changed by Excel — check it."]
+    return []
+
+
 def validate_plan(rows):
     """Fail loud, fail before writing anything, on anything that would
     put a wrong or unresolved primer into a well."""
@@ -85,6 +116,7 @@ def validate_plan(rows):
                     f"primer pairing was never fully resolved upstream — refusing "
                     f"to generate a transfer for it."
                 )
+        problems.extend(check_locus(i, r))
         well = r.get("output_well")
         if well in seen_wells:
             problems.append(
@@ -109,9 +141,12 @@ def validate_plan(rows):
 
 
 def build_picklist(rows, volume=PRIMER_VOLUME):
-    print(f"[3/3] Building Biomek picklist (2 transfers per reaction, "
-          f"{volume:g} uL each)...")
-    picklist = []
+    """Return (fw_picklist, rv_picklist): one transfer per reaction in each,
+    both built from the same input row so the Fw/Rv pairing per destination
+    well is kept."""
+    print(f"[3/3] Building Biomek picklists (1 Fw + 1 Rv transfer per "
+          f"reaction, {volume:g} uL each)...")
+    fw, rv = [], []
     for r in rows:
         # Name tracks the fragment (locus, role, and the specific mutation/
         # rep it represents) so the same identifier can be carried through
@@ -122,7 +157,7 @@ def build_picklist(rows, volume=PRIMER_VOLUME):
             f"{r.get('locus','')}_{r.get('fragment_role','')}_{r.get('note','')}"
         )
         dest_well = r["output_well"]
-        picklist.append({
+        fw.append({
             "Name": name,
             "Source Plate": r["fw_primer"],
             "Source Well": r["fw_well"],
@@ -130,7 +165,7 @@ def build_picklist(rows, volume=PRIMER_VOLUME):
             "Destination Well": dest_well,
             "Volume": f"{volume:g}",
         })
-        picklist.append({
+        rv.append({
             "Name": name,
             "Source Plate": r["rv_primer"],
             "Source Well": r["rv_well"],
@@ -138,14 +173,15 @@ def build_picklist(rows, volume=PRIMER_VOLUME):
             "Destination Well": dest_well,
             "Volume": f"{volume:g}",
         })
-    print(f"      Built {len(picklist)} transfer rows from {len(rows)} reactions.")
-    return picklist
+    print(f"      Built {len(fw)} Fw and {len(rv)} Rv transfers from "
+          f"{len(rows)} reactions.")
+    return fw, rv
 
 
-def write_picklist(picklist, outdir):
+def write_picklist(picklist, outdir, filename):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    out_path = outdir / "biomek_primer_to_PCR.csv"
+    out_path = outdir / filename
     fields = ["Name", "Source Plate", "Source Well",
               "Destination Plate", "Destination Well", "Volume"]
     with open(out_path, "w", newline="") as fh:
@@ -178,8 +214,9 @@ def main():
 
     rows = load_plan(Path(args.plan))
     validate_plan(rows)
-    picklist = build_picklist(rows, volume=args.volume)
-    write_picklist(picklist, args.outdir)
+    fw, rv = build_picklist(rows, volume=args.volume)
+    write_picklist(fw, args.outdir, "biomek_primer_to_PCR_Fw.csv")
+    write_picklist(rv, args.outdir, "biomek_primer_to_PCR_Rv.csv")
 
 
 if __name__ == "__main__":
